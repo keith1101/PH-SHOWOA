@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "kaggle_accounts.json"
 _RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")
 _PROC_LOCK = threading.RLock()
+_THREAD_LOCKS = threading.local()
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,15 @@ def write_atomic(dest_path: Path, text: str) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, dest_path)
+        attempts = 8 if os.name == "nt" else 1
+        for i in range(attempts):
+            try:
+                os.replace(tmp_path, dest_path)
+                break
+            except PermissionError:
+                if i + 1 >= attempts:
+                    raise
+                time.sleep(0.025 * (i + 1))
     except Exception:
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
@@ -143,8 +152,13 @@ def write_atomic(dest_path: Path, text: str) -> None:
 
 @contextlib.contextmanager
 def locked_file(lock_path: Path, timeout_sec: float = 10.0) -> Iterator[None]:
-    lock_path = Path(lock_path)
+    lock_path = Path(lock_path).resolve()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    held: set[str] = getattr(_THREAD_LOCKS, "paths", None) or set()
+    _THREAD_LOCKS.paths = held
+    key = str(lock_path).lower()
+    if key in held:
+        raise RuntimeError(f"Re-entrant locked_file call on {lock_path}")
     with _PROC_LOCK:
         with open(lock_path, "a+b") as fh:
             fh.seek(0, os.SEEK_END)
@@ -175,9 +189,11 @@ def locked_file(lock_path: Path, timeout_sec: float = 10.0) -> Iterator[None]:
                         if time.monotonic() >= deadline:
                             raise TimeoutError(f"Timed out acquiring lock: {lock_path}") from None
                         time.sleep(0.02)
+            held.add(key)
             try:
                 yield
             finally:
+                held.discard(key)
                 with contextlib.suppress(OSError):
                     if os.name == "nt":
                         import msvcrt

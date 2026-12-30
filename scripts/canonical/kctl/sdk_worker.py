@@ -10,9 +10,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ABCDEFGHJKSTfhlm]")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[@-~]")
 _TERMINAL_STATUSES = {"COMPLETE", "ERROR", "CANCEL_ACKNOWLEDGED", "CANCELLED"}
-_MAX_LIST_PAGES = 10
+_NON_STREAM_STATUSES = {"NOT_CREATED_YET", "QUEUED", "AUTH_ERROR", "UNKNOWN_ERROR"}
+_MAX_LIST_PAGES = 50
 
 
 def strip_kernel_version(kernel_ref: str) -> str:
@@ -48,6 +49,7 @@ def validate_push_response(push_resp: Any) -> int | None:
         "invalid_dataset_sources",
         "invalid_model_sources",
         "invalid_kernel_sources",
+        "invalid_tags",
     ):
         vals = getattr(push_resp, attr, None) or []
         if vals:
@@ -76,7 +78,9 @@ def normalize_status(api: Any, kernel_ref: str) -> dict[str, str]:
     except Exception as exc:
         msg = str(exc)
         low = msg.lower()
-        if "404" in low or "not found" in low or "not_found" in low or "cannot access kernel" in low:
+        if any(tok in low for tok in ("401", "403", "forbidden", "unauthorized", "permission", "cannot access kernel")):
+            return {"status": "AUTH_ERROR", "failure_message": msg[:400]}
+        if any(tok in low for tok in ("404", "not found", "not_found")):
             return {"status": "NOT_CREATED_YET", "failure_message": ""}
         return {"status": "UNKNOWN_ERROR", "failure_message": msg[:400]}
 
@@ -93,10 +97,13 @@ def clean_log_text(text: str) -> str:
 
 
 def _extract_event_text(ev: Any) -> str:
+    if ev is None:
+        return ""
     if isinstance(ev, str):
         raw = ev
     elif isinstance(ev, dict):
-        raw = str(ev.get("data", ""))
+        data = ev.get("data")
+        raw = "" if data is None else str(data)
     else:
         raw = str(ev)
 
@@ -105,7 +112,7 @@ def _extract_event_text(ev: Any) -> str:
         try:
             parsed = json.loads(stripped)
             if isinstance(parsed, dict) and "data" in parsed:
-                return str(parsed["data"])
+                return "" if parsed["data"] is None else str(parsed["data"])
         except Exception:
             pass
     return raw
@@ -114,11 +121,14 @@ def _extract_event_text(ev: Any) -> str:
 def _close_stream_resources(stream_iter: Any, reader_alive: bool) -> None:
     frame = getattr(stream_iter, "gi_frame", None)
     if frame is not None:
-        for obj in list(frame.f_locals.values()):
-            close_resp = getattr(obj, "close", None)
-            if callable(close_resp) and obj is not stream_iter:
-                with contextlib.suppress(Exception):
-                    close_resp()
+        for name, obj in list(frame.f_locals.items()):
+            if obj is stream_iter:
+                continue
+            if name in {"response", "resp"} or hasattr(obj, "raw"):
+                close_resp = getattr(obj, "close", None)
+                if callable(close_resp):
+                    with contextlib.suppress(Exception):
+                        close_resp()
     is_running_gen = bool(getattr(stream_iter, "gi_running", False))
     if not is_running_gen or not reader_alive:
         close_fn = getattr(stream_iter, "close", None)
@@ -186,10 +196,10 @@ def merge_sse_log_snapshot(existing: str, incoming: str) -> str:
         return existing
     if not existing or incoming.startswith(existing):
         return incoming
-    if existing.endswith(incoming) or incoming in existing:
+    if existing.endswith(incoming):
         return existing
 
-    max_overlap = min(len(existing), len(incoming), 65536)
+    max_overlap = min(len(existing), len(incoming), 262144)
     tail = existing[-max_overlap:]
     seed = incoming[: min(8, len(incoming))]
     pos = tail.find(seed)
@@ -212,7 +222,7 @@ def download_outputs_paginated(
     force: bool = True,
     page_size: int = 50,
 ) -> list[str]:
-    target = strip_kernel_version(kernel_ref)
+    target = str(kernel_ref or "").strip()
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     collected: list[str] = []
@@ -254,7 +264,7 @@ def _list_mine_kernels(api: Any) -> list[dict[str, str]]:
         for row in rows:
             if row is None:
                 continue
-            ref = str(getattr(row, "ref", "") or getattr(row, "id", "") or "").strip()
+            ref = str(getattr(row, "ref", "") or "").strip()
             if not ref or ref in seen:
                 continue
             seen.add(ref)
@@ -266,8 +276,6 @@ def _list_mine_kernels(api: Any) -> list[dict[str, str]]:
                 else ""
             )
             out.append({"ref": ref, "title": title, "status": status})
-        if len(rows) < 100:
-            break
     return out
 
 
@@ -292,13 +300,13 @@ def run_worker_action(
         status_info = normalize_status(api, kernel_ref)
         raw_log = ""
         eof = False
-        if status_info["status"] != "NOT_CREATED_YET":
+        if status_info["status"] not in _NON_STREAM_STATUSES:
             with protect_stdout():
                 gen = api.kernels_logs_stream(kernel_ref)
                 raw_log, eof = collect_stream_window(gen, wait_sec=wait_sec)
             if not raw_log and status_info["status"] in _TERMINAL_STATUSES:
                 with protect_stdout():
-                    raw_log = api.kernels_logs(strip_kernel_version(kernel_ref)) or ""
+                    raw_log = api.kernels_logs(kernel_ref) or ""
                     eof = True
         return {
             "status": status_info["status"],
@@ -336,10 +344,13 @@ def main() -> int:
     except json.JSONDecodeError as exc:
         real_stdout.write(json.dumps({"ok": False, "error": f"Invalid JSON request: {exc}"}) + "\n")
         return 1
+    if not isinstance(req, dict):
+        real_stdout.write(json.dumps({"ok": False, "error": "Request JSON must be an object"}) + "\n")
+        return 1
 
     try:
         api = get_authenticated_api()
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         err = {"ok": False, "error": f"Kaggle auth failed: {exc}"}
         if "batch" in req:
             real_stdout.write(json.dumps({"ok": False, "error": err["error"], "results": []}) + "\n")

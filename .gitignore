@@ -63,3 +63,4 @@ test_alloc_gen.py
 # Kaggle canonical orchestrator runtime state
 runs_kaggle/
 *.ledger.json
+*.ledger.lock
