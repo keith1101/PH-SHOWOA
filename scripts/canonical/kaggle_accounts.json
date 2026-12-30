@@ -1,0 +1,44 @@
+{
+  "python_exe": "D:/Project/Kaggle/.conda/kaggle-cli/python.exe",
+  "creds_root": "D:/Project/Kaggle/credentials",
+  "baseline_results_root": "D:/Project/Kaggle/output_canonical_v2",
+  "runs_root": "D:/Project/PH-SHOWOA/runs_kaggle",
+  "data_root": "D:/Project/PH-SHOWOA/data/Wang_Chen",
+  "runner_script": "scripts/canonical/kaggle_run_canonical.py",
+  "managed_slug_prefixes": ["ph-canon-"],
+  "watchdog": {
+    "drain_at_sec": 41700,
+    "max_lifetime_sec": 42000
+  },
+  "queue": {
+    "default_timeout_sec": 0,
+    "default_retries": 0,
+    "max_retries": 3
+  },
+  "accounts": [
+    {"account": "account-b", "owner": "kanhan162", "config_dir": "D:/Project/Kaggle/credentials/account-b", "max_concurrent": 5},
+    {"account": "account-c", "owner": "dautromduoicuop", "config_dir": "D:/Project/Kaggle/credentials/account-c", "max_concurrent": 5},
+    {"account": "account-d", "owner": "keith1101", "config_dir": "D:/Project/Kaggle/credentials/account-d", "max_concurrent": 5},
+    {"account": "account-e", "owner": "giahaohuynh", "config_dir": "D:/Project/Kaggle/credentials/account-e", "max_concurrent": 5},
+    {"account": "account-f", "owner": "huynhkhackiet", "config_dir": "D:/Project/Kaggle/credentials/account-f", "max_concurrent": 5},
+    {"account": "account-g", "owner": "vochithanh", "config_dir": "D:/Project/Kaggle/credentials/account-g", "max_concurrent": 5},
+    {"account": "account-h", "owner": "vnguynduykhoa", "config_dir": "D:/Project/Kaggle/credentials/account-h", "max_concurrent": 5},
+    {"account": "account-i", "owner": "ketvong", "config_dir": "D:/Project/Kaggle/credentials/account-i", "max_concurrent": 5},
+    {"account": "account-j", "owner": "huybahihi", "config_dir": "D:/Project/Kaggle/credentials/account-j", "max_concurrent": 5},
+    {"account": "account-k", "owner": "kaigaming", "config_dir": "D:/Project/Kaggle/credentials/account-k", "max_concurrent": 5},
+    {"account": "account-l", "owner": "kingaminghehe", "config_dir": "D:/Project/Kaggle/credentials/account-l", "max_concurrent": 5},
+    {"account": "account-m", "owner": "khahccngng", "config_dir": "D:/Project/Kaggle/credentials/account-m", "max_concurrent": 5},
+    {"account": "default", "owner": "tafuhihi", "config_dir": "D:/Project/Kaggle/credentials/tafuhihi", "max_concurrent": 5}
+  ],
+  "instances": [
+    "RCdp1001", "RCdp1004", "RCdp1007",
+    "RCdp2501", "RCdp2504", "RCdp2507",
+    "RCdp5001", "RCdp5004", "RCdp5007",
+    "RCdp101", "RCdp102", "RCdp103", "RCdp104", "RCdp105", "RCdp106", "RCdp107", "RCdp108",
+    "RCdp201", "RCdp202", "RCdp203", "RCdp204", "RCdp205", "RCdp206", "RCdp207", "RCdp208",
+    "Cdp101", "Cdp102", "Cdp103", "Cdp104", "Cdp105", "Cdp106", "Cdp107", "Cdp108", "Cdp109",
+    "Cdp201", "Cdp202", "Cdp203", "Cdp204", "Cdp205", "Cdp206", "Cdp207", "Cdp208",
+    "Rdp101", "Rdp102", "Rdp103", "Rdp104", "Rdp105", "Rdp106", "Rdp107", "Rdp108", "Rdp109", "Rdp110", "Rdp111", "Rdp112",
+    "Rdp201", "Rdp202", "Rdp203", "Rdp204", "Rdp205", "Rdp206", "Rdp207", "Rdp208", "Rdp209", "Rdp210", "Rdp211"
+  ]
+}
