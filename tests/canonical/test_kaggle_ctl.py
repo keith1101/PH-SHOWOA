@@ -15,7 +15,7 @@ from types import SimpleNamespace
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.canonical.kctl import aggregate, bundle, sdk_worker, state
+from scripts.canonical.kctl import aggregate, bundle, cli, sdk_worker, state
 
 
 class TestStateAndPlan(unittest.TestCase):
@@ -276,6 +276,70 @@ class TestAggregate(unittest.TestCase):
             self.assertEqual(summary["incomplete_instances"], {"RCdp1004": 0})
             self.assertEqual(summary["truncated_slots"], [ledger.slots[0].slug])
             self.assertEqual([p.name for p in Path(tmp).iterdir() if p.name.endswith(".tmp")], [])
+
+
+class TestCliOrchestrator(unittest.TestCase):
+    def test_should_download_slot_checks_version_number_not_file_existence(self) -> None:
+        cfg = state.load_config()
+        s = state.build_run_ledger(cfg, run_id="r2026f", baseline_root=PROJECT_ROOT / "nonexistent").slots[0]
+        s.status = "COMPLETE"
+        s.version_number = 1
+        s.downloaded_version = None
+        self.assertTrue(cli.should_download_slot(s))
+        s.downloaded_version = 1
+        self.assertFalse(cli.should_download_slot(s))
+        s.version_number = 2
+        self.assertTrue(cli.should_download_slot(s))
+
+    def test_compute_gc_candidates_protects_active_queued_ledger_and_user_kernels(self) -> None:
+        listed = [
+            {"ref": "u/ph-canon-old-slot00", "status": "COMPLETE"},
+            {"ref": "u/ph-canon-cur-slot00", "status": "COMPLETE"},
+            {"ref": "u/ph-canon-run-slot01", "status": "RUNNING"},
+            {"ref": "u/ph-canon-q-slot02", "status": "QUEUED"},
+            {"ref": "u/my-research-notebook", "status": "COMPLETE"},
+        ]
+        deletable, skipped = cli.compute_gc_candidates(
+            listed,
+            active_refs={"u/ph-canon-cur-slot00"},
+            managed_prefixes=["ph-canon-"],
+        )
+        self.assertEqual([k["ref"] for k in deletable], ["u/ph-canon-old-slot00"])
+        self.assertEqual(len(skipped), 4)
+
+    def test_fanout_by_account_isolates_calls_and_handles_queue_retry_cap(self) -> None:
+        seen_env_dirs: dict[str, str] = {}
+        cfg = state.load_config()
+        grouped = {
+            "account-b": [{"action": "status", "payload": {"kernel_ref": "kanhan162/x"}}],
+            "account-c": [{"action": "status", "payload": {"kernel_ref": "dautromduoicuop/y"}}],
+        }
+
+        def fake_runner(py_exe: str, acc_spec: state.AccountSpec, calls: list[dict], timeout_sec: float = 120.0) -> list[dict]:
+            seen_env_dirs[acc_spec.account] = acc_spec.config_dir
+            return [{"ok": True, "result": {"status": "COMPLETE", "failure_message": ""}} for _ in calls]
+
+        out = cli.fanout_by_account(cfg, grouped, max_workers=2, runner=fake_runner)
+        self.assertEqual(set(out.keys()), {"account-b", "account-c"})
+        self.assertNotEqual(seen_env_dirs["account-b"], seen_env_dirs["account-c"])
+        self.assertEqual(cli.clamp_queue_retries(99), 3)
+        self.assertEqual(cli.clamp_queue_retries(-2), 0)
+
+    def test_promote_staged_dir_replaces_existing_directory_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "slot00"
+            (dest / "outputs").mkdir(parents=True)
+            (dest / "outputs" / "old.txt").write_text("stale", encoding="utf-8")
+
+            staged = root / ".tmp_slot00_v2"
+            (staged / "outputs").mkdir(parents=True)
+            (staged / "outputs" / "new.txt").write_text("fresh", encoding="utf-8")
+
+            cli._promote_staged_dir(staged, dest)
+            self.assertFalse(staged.exists())
+            self.assertTrue((dest / "outputs" / "new.txt").is_file())
+            self.assertFalse((dest / "outputs" / "old.txt").exists())
 
 
 if __name__ == "__main__":
