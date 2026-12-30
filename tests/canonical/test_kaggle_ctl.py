@@ -15,7 +15,7 @@ from types import SimpleNamespace
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.canonical.kctl import bundle, sdk_worker, state
+from scripts.canonical.kctl import aggregate, bundle, sdk_worker, state
 
 
 class TestStateAndPlan(unittest.TestCase):
@@ -237,6 +237,45 @@ class TestSdkWorkerHelpers(unittest.TestCase):
             files = sdk_worker.download_outputs_paginated(FakeApi(), "u/s/2", Path(tmp))
         self.assertEqual(files, ["outputs/runs.csv", "outputs/summary.json"])
         self.assertEqual(calls, [("u/s", None), ("u/s", "tok2")])
+
+
+class TestAggregate(unittest.TestCase):
+    def test_aggregate_dedups_writes_atomically_and_flags_truncated_slot(self) -> None:
+        cfg = state.load_config()
+        ledger = state.build_run_ledger(cfg, run_id="r2026e", baseline_root=PROJECT_ROOT / "nonexistent")
+        with tempfile.TemporaryDirectory() as tmp:
+            hroot = Path(tmp) / "harvest"
+            slot_out = hroot / ledger.slots[0].slug / "outputs"
+            slot_out.mkdir(parents=True)
+            rows = [
+                "instance,algo,run,seed,NV,TD,cost,feasible,violation_note,elapsed_seconds",
+                "rcdp1001,PH-SHOWOA-Canonical,1,42,3,100.50,120.00,True,,1.20",
+                "RCdp1001,PH-SHOWOA-Canonical,1,42,3,100.50,120.00,True,,1.20",
+                "RCdp1001,PH-SHOWOA-Canonical,2,43,3,101.00,121.00,False,tw,1.30",
+            ]
+            (slot_out / "runs.csv").write_text("\n".join(rows), encoding="utf-8")
+
+            ldir = Path(tmp) / "logs"
+            ldir.mkdir()
+            (ldir / f"{ledger.slots[0].slug}.log").write_text(
+                "Run 01/30\n[WATCHDOG_TRUNCATED]\n", encoding="utf-8"
+            )
+
+            out_csv = Path(tmp) / "merged.csv"
+            summary = aggregate.aggregate_run_results(
+                hroot,
+                out_csv,
+                ["RCdp1001", "RCdp1004"],
+                expected_repeats=2,
+                logs_dir=ldir,
+                ledger=ledger,
+            )
+            self.assertEqual(summary["total_runs"], 2)
+            self.assertEqual(summary["feasible_runs"], 1)
+            self.assertEqual(summary["complete_instances"], ["RCdp1001"])
+            self.assertEqual(summary["incomplete_instances"], {"RCdp1004": 0})
+            self.assertEqual(summary["truncated_slots"], [ledger.slots[0].slug])
+            self.assertEqual([p.name for p in Path(tmp).iterdir() if p.name.endswith(".tmp")], [])
 
 
 if __name__ == "__main__":
