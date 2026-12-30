@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import ast
+import base64
+import io
 import json
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.canonical.kctl import state
+from scripts.canonical.kctl import bundle, state
 
 
 class TestStateAndPlan(unittest.TestCase):
@@ -73,6 +77,62 @@ class TestStateAndPlan(unittest.TestCase):
         bad_cfg = {**cfg, "accounts": []}
         with self.assertRaises(ValueError):
             state.build_run_ledger(bad_cfg, run_id="ok1")
+
+
+class TestBundleAndRunner(unittest.TestCase):
+    def test_package_payload_deduplicates_case_insensitive_files_and_uses_lowercase_names(self) -> None:
+        cfg = state.load_config()
+        b64, stats = bundle.package_payload_b64(
+            PROJECT_ROOT,
+            Path(cfg["data_root"]),
+            PROJECT_ROOT / cfg["runner_script"],
+            ["Rdp111", "Rdp104", "Cdp201"],
+        )
+        raw = base64.b64decode(b64)
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = zf.namelist()
+        lower_names = [n.lower() for n in names]
+        self.assertEqual(len(names), len(set(lower_names)))
+        for inst in ("rdp111", "rdp104", "cdp201"):
+            self.assertIn(f"data/Wang_Chen/{inst}.txt", names)
+            self.assertIn(f"data/Wang_Chen/explicit_{inst}.vrpsdptw", names)
+        self.assertLess(stats["zip_bytes"], 260_000)
+        self.assertLess(stats["b64_bytes"], 350_000)
+
+    def test_render_runner_script_is_valid_python_extracts_to_tmp_and_has_watchdog(self) -> None:
+        cfg = state.load_config()
+        ledger = state.build_run_ledger(cfg, run_id="r2026c", baseline_root=PROJECT_ROOT / "nonexistent")
+        slot = ledger.slots[0]
+        src = bundle.render_runner_script(slot, ledger, "AAAA", drain_at_sec=10, max_lifetime_sec=20)
+        ast.parse(src)
+        self.assertIn("/tmp/ph_work", src)
+        self.assertIn("/kaggle/working/outputs", src)
+        self.assertIn("[WATCHDOG_TRUNCATED]", src)
+        self.assertIn("start_new_session=True", src)
+        self.assertIn("killpg", src)
+
+    def test_build_kernel_bundle_writes_script_metadata(self) -> None:
+        cfg = state.load_config()
+        ledger = state.build_run_ledger(cfg, run_id="r2026d", baseline_root=PROJECT_ROOT / "nonexistent")
+        slot = ledger.slots[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "job"
+            bundle.build_kernel_bundle(
+                dest,
+                slot,
+                ledger,
+                PROJECT_ROOT,
+                Path(cfg["data_root"]),
+                PROJECT_ROOT / cfg["runner_script"],
+            )
+            meta = json.loads((dest / "kernel-metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["id"], f"{slot.owner}/{slot.slug}")
+            self.assertEqual(meta["kernel_type"], "script")
+            self.assertEqual(meta["code_file"], f"{slot.slug}.py")
+            self.assertFalse(meta["enable_gpu"])
+            self.assertFalse(meta["enable_tpu"])
+            self.assertFalse(meta["enable_internet"])
+            self.assertTrue((dest / f"{slot.slug}.py").is_file())
 
 
 if __name__ == "__main__":
