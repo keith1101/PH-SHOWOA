@@ -6,14 +6,16 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.canonical.kctl import bundle, state
+from scripts.canonical.kctl import bundle, sdk_worker, state
 
 
 class TestStateAndPlan(unittest.TestCase):
@@ -133,6 +135,108 @@ class TestBundleAndRunner(unittest.TestCase):
             self.assertFalse(meta["enable_tpu"])
             self.assertFalse(meta["enable_internet"])
             self.assertTrue((dest / f"{slot.slug}.py").is_file())
+
+
+class TestSdkWorkerHelpers(unittest.TestCase):
+    def test_validate_push_response_returns_version_and_rejects_bad_sources(self) -> None:
+        ok = SimpleNamespace(
+            error="",
+            version_number=7,
+            invalid_dataset_sources=[],
+            invalid_competition_sources=[],
+            invalid_model_sources=[],
+            invalid_kernel_sources=[],
+        )
+        self.assertEqual(sdk_worker.validate_push_response(ok), 7)
+        bad = SimpleNamespace(
+            error="",
+            version_number=None,
+            invalid_dataset_sources=["x/y"],
+            invalid_competition_sources=[],
+            invalid_model_sources=[],
+            invalid_kernel_sources=[],
+        )
+        with self.assertRaisesRegex(RuntimeError, "invalid_dataset_sources"):
+            sdk_worker.validate_push_response(bad)
+        err = SimpleNamespace(error="quota exceeded", version_number=None)
+        with self.assertRaisesRegex(RuntimeError, "quota exceeded"):
+            sdk_worker.validate_push_response(err)
+
+    def test_normalize_status_handles_error_failure_message_and_404(self) -> None:
+        class FakeApiErr:
+            def kernels_status(self, ref: str) -> SimpleNamespace:
+                return SimpleNamespace(status=SimpleNamespace(name="ERROR"), failure_message="boom")
+
+        class FakeApi404:
+            def kernels_status(self, ref: str) -> SimpleNamespace:
+                raise RuntimeError("404 Not Found")
+
+        self.assertEqual(
+            sdk_worker.normalize_status(FakeApiErr(), "u/s/3"),
+            {"status": "ERROR", "failure_message": "boom"},
+        )
+        self.assertEqual(
+            sdk_worker.normalize_status(FakeApi404(), "u/s"),
+            {"status": "NOT_CREATED_YET", "failure_message": ""},
+        )
+
+    def test_collect_stream_window_does_not_hang_on_infinite_generator_and_closes_socket(self) -> None:
+        closed: list[bool] = []
+
+        class FakeResp:
+            def close(self) -> None:
+                closed.append(True)
+
+        def endless():
+            resp = FakeResp()
+            yield {"data": "Run 01/30\n"}
+            yield {"data": "Run 02/30\n"}
+            while True:
+                time.sleep(0.05)
+                if closed:
+                    return
+                _ = resp
+
+        t0 = time.monotonic()
+        text, eof = sdk_worker.collect_stream_window(endless(), wait_sec=1.0, idle_break_sec=0.2)
+        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertFalse(eof)
+        self.assertIn("Run 01/30", text)
+        self.assertIn("Run 02/30", text)
+        self.assertTrue(closed)
+
+    def test_merge_sse_log_snapshot_avoids_duplication(self) -> None:
+        merged = sdk_worker.merge_sse_log_snapshot("line1\nline2\n", "line2\nline3\n")
+        self.assertEqual(merged, "line1\nline2\nline3\n")
+        self.assertEqual(sdk_worker.merge_sse_log_snapshot("a\nb\n", "a\nb\nc\n"), "a\nb\nc\n")
+        self.assertEqual(sdk_worker.merge_sse_log_snapshot("abc\ndef\n", "def\n"), "abc\ndef\n")
+
+    def test_clean_log_text_strips_ansi_and_collapses_tqdm_cr(self) -> None:
+        raw = "\x1b[32mprogress 10%\rprogress 100%\x1b[0m\nRun 01/30\r\n"
+        self.assertEqual(sdk_worker.clean_log_text(raw), "progress 100%\nRun 01/30\n")
+
+    def test_download_outputs_paginated_follows_next_page_token(self) -> None:
+        calls: list[tuple[str, str | None]] = []
+
+        class FakeApi:
+            def kernels_output(
+                self,
+                kernel: str,
+                path: str,
+                force: bool = False,
+                quiet: bool = True,
+                page_token: str | None = None,
+                page_size: int = 50,
+            ) -> tuple[list[str], str]:
+                calls.append((kernel, page_token))
+                if page_token is None:
+                    return (["outputs/runs.csv"], "tok2")
+                return (["outputs/summary.json"], "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            files = sdk_worker.download_outputs_paginated(FakeApi(), "u/s/2", Path(tmp))
+        self.assertEqual(files, ["outputs/runs.csv", "outputs/summary.json"])
+        self.assertEqual(calls, [("u/s", None), ("u/s", "tok2")])
 
 
 if __name__ == "__main__":
